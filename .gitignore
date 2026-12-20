@@ -2,6 +2,7 @@
 env/
 *.env
 *.pt
+localdata/
 
 
 # Byte-compiled / optimized / DLL files
