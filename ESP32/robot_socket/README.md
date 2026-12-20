@@ -17,7 +17,8 @@ You can also send speed values:
 - `B400,400`
 - `L200`
 
-The server will translate each command into the motor functions provided by `wheels.py`.
+Speeds must be integers from `0` to `1023`, and stop commands take no speeds.
+The server checks each command before calling the motor functions in `wheels.py`.
 
 ## Run it
 
@@ -29,6 +30,14 @@ start_server()
 ```
 
 Or use the `go2.py` script at the ESP32 root to connect to Wi-Fi and then start the server.
+
+## Failsafe
+
+The ESP32 stops the wheels when it detects a client disconnect or when no valid
+command arrives for `COMMAND_TIMEOUT_MS` (one second by default). The connection
+stays open until `CLIENT_IDLE_TIMEOUT_MS` (30 seconds by default), when the
+server disconnects it to free the client slot. Invalid commands stop the wheels
+and do not renew either deadline.
 
 ## Example client
 

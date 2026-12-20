@@ -65,9 +65,15 @@ py robot_client_socket.py
 | `Space` | Stop |
 | `Q` or `Esc` | Quit |
 
-The wheels keep moving after you release a movement key. **Space** stops them
-while keeping the connection open. Quitting closes the connection, and the
-server stops the wheels when it detects the disconnect.
+**Space** stops the wheels immediately. The ESP32 also stops them when it detects
+a disconnect or goes one second without a valid command. The connection stays
+open so the next keypress can move the robot again. After 30 seconds without a
+valid command, the server closes the idle connection so another client can
+take over. Restart the Windows client if its connection has expired.
+
+Hold a movement key to keep sending commands through Windows key repeat. To
+change either timeout, edit `COMMAND_TIMEOUT_MS` or `CLIENT_IDLE_TIMEOUT_MS` in
+`ESP32/robot_socket/server.py` and upload the updated file to the board.
 
 ## TCP commands
 
@@ -84,3 +90,6 @@ Send one command per line, ending each with `\n`. The server replies with
 
 Movement commands default to `500` on both wheels. Append one speed for both
 wheels (`F300`), or specify left and right speeds (`F300,200`).
+Speeds must be integers from `0` to `1023`. Stop commands take no speeds.
+Invalid commands return an error, stop the wheels, and do not renew either
+timeout.

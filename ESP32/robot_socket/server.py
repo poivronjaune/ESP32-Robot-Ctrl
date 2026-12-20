@@ -1,18 +1,41 @@
+import select
 import socket
+from time import ticks_add, ticks_diff, ticks_ms
 
 from .wheels import backward, forward, left, right, stop
 
 DEFAULT_SPEED = 500
+MAX_SPEED = 1023
+COMMAND_TIMEOUT_MS = 1000
+CLIENT_IDLE_TIMEOUT_MS = 30_000
+MAX_COMMAND_BYTES = 128
+DIRECTION_ALIASES = {
+    'FORWARD': 'F',
+    'BACKWARD': 'B',
+    'LEFT': 'L',
+    'RIGHT': 'R',
+    'STOP': 'S',
+}
 
 
-def _parse_numbers(text):
-    values = []
-    for token in text.replace(',', ' ').replace(';', ' ').split():
-        try:
-            values.append(int(token))
-        except ValueError:
-            pass
-    return values
+def _parse_speeds(text):
+    if not text:
+        return []
+
+    # Spaces, commas, and semicolons separate speeds; a missing value is an error.
+    speeds = []
+    for field in text.replace(';', ',').split(','):
+        tokens = field.split()
+        if not tokens:
+            raise ValueError('Missing speed')
+        for token in tokens:
+            if len(speeds) == 2:
+                raise ValueError('Expected at most two speeds')
+            speed = int(token) if token.isdigit() else -1
+            if not 0 <= speed <= MAX_SPEED:
+                raise ValueError('Speed must be an integer from 0 to %d' % MAX_SPEED)
+            speeds.append(speed)
+    return speeds
 
 
 def _move(direction, left_speed=None, right_speed=None):
@@ -34,104 +57,125 @@ def _move(direction, left_speed=None, right_speed=None):
 
 
 def handle_command(raw):
+    """Validate a complete command line before changing any motor output."""
     if isinstance(raw, bytes):
-        text = raw.decode('utf-8', 'ignore').strip()
-    else:
-        text = str(raw).strip()
+        raw = raw.decode()
+    if not isinstance(raw, str):
+        raise TypeError('Expected a command string or bytes')
 
+    text = raw.strip()
     if not text:
         return 'OK'
 
-    command = text.upper()
-    parts = text.split()
-    key = parts[0].upper() if parts else ''
+    key = text.split(None, 1)[0].upper()
+    direction = DIRECTION_ALIASES.get(key, key[0])
+    if direction not in 'FBLRS':
+        raise ValueError('Unsupported command: %s' % text)
 
-    if key in ('F', 'FORWARD'):
-        values = _parse_numbers(text[1:]) if len(text) > 1 else []
-        left = values[0] if len(values) >= 1 else DEFAULT_SPEED
-        right = values[1] if len(values) >= 2 else left
-        _move('F', left, right)
-        return 'OK'
+    # Skip the full name for aliases, or one character for commands like F300.
+    speed_start = len(key) if key in DIRECTION_ALIASES else 1
+    speed_text = text[speed_start:].strip()
+    if direction == 'S' and speed_text:
+        raise ValueError('Stop does not accept speeds')
+    speeds = _parse_speeds(speed_text)
+    left_speed = speeds[0] if speeds else DEFAULT_SPEED
+    right_speed = speeds[1] if len(speeds) > 1 else left_speed
+    _move(direction, left_speed, right_speed)
+    return 'OK'
 
-    if key in ('B', 'BACKWARD'):
-        values = _parse_numbers(text[1:]) if len(text) > 1 else []
-        left = values[0] if len(values) >= 1 else DEFAULT_SPEED
-        right = values[1] if len(values) >= 2 else left
-        _move('B', left, right)
-        return 'OK'
 
-    if key in ('L', 'LEFT'):
-        values = _parse_numbers(text[1:]) if len(text) > 1 else []
-        left = values[0] if len(values) >= 1 else DEFAULT_SPEED
-        right = values[1] if len(values) >= 2 else left
-        _move('L', left, right)
-        return 'OK'
+def _serve_client(conn):
+    # Bound socket I/O even if a client stops reading replies.
+    conn.settimeout(0.1)
+    poller = select.poll()
+    poller.register(conn, select.POLLIN)
+    buffer = b''
+    motor_deadline = None
+    client_deadline = ticks_add(ticks_ms(), CLIENT_IDLE_TIMEOUT_MS)
 
-    if key in ('R', 'RIGHT'):
-        values = _parse_numbers(text[1:]) if len(text) > 1 else []
-        left = values[0] if len(values) >= 1 else DEFAULT_SPEED
-        right = values[1] if len(values) >= 2 else left
-        _move('R', left, right)
-        return 'OK'
+    while True:
+        now = ticks_ms()
+        wait_ms = ticks_diff(client_deadline, now)
+        if wait_ms <= 0:
+            return  # Release the server's only client slot.
 
-    if key in ('S', 'STOP'):
-        stop()
-        return 'OK'
+        # Stop the wheels before the connection itself expires.
+        if motor_deadline is not None:
+            motor_wait_ms = ticks_diff(motor_deadline, now)
+            if motor_wait_ms <= 0:
+                stop()
+                motor_deadline = None
+            else:
+                wait_ms = min(wait_ms, motor_wait_ms)
 
-    # Accept a compact format such as: F700,600 or B400
-    if command and command[0] in ('F', 'B', 'L', 'R', 'S'):
-        direction = command[0]
-        values = _parse_numbers(command[1:])
-        if direction == 'S':
+        # TCP reads may contain a partial line or several complete ones.
+        newline = buffer.find(b'\n')
+        if newline == -1:
+            if len(buffer) > MAX_COMMAND_BYTES:
+                return
+            events = poller.poll(wait_ms)
+            if not events:
+                continue
+            if events[0][1] & (select.POLLERR | select.POLLHUP):
+                return
+            chunk = conn.recv(64)
+            if not chunk:
+                return
+            buffer += chunk.replace(b'\r', b'\n')
+            continue
+
+        if newline > MAX_COMMAND_BYTES:
+            return
+        message = buffer[:newline].strip()
+        buffer = buffer[newline + 1:]
+        if not message:
+            continue
+        try:
+            handle_command(message)
+        except Exception as exc:
+            # A motor command may have failed after changing some outputs.
             stop()
-            return 'OK'
-        left = values[0] if len(values) >= 1 else DEFAULT_SPEED
-        right = values[1] if len(values) >= 2 else left
-        _move(direction, left, right)
-        return 'OK'
-
-    raise ValueError('Unsupported command: %s' % text)
+            motor_deadline = None
+            conn.sendall(('ERR:%s\n' % exc).encode('utf-8'))
+        else:
+            # Only a successfully handled command renews either deadline.
+            now = ticks_ms()
+            motor_deadline = ticks_add(now, COMMAND_TIMEOUT_MS)
+            client_deadline = ticks_add(now, CLIENT_IDLE_TIMEOUT_MS)
+            conn.sendall(b'OK\n')
 
 
 def start_server(host='0.0.0.0', port=5000, backlog=5):
+    stop()
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind((host, port))
-    server.listen(backlog)
+    try:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((host, port))
+        server.listen(backlog)
 
-    print('🤖 Robot socket server listening on %s:%s' % (host, port))
+        print('🤖 Robot socket server listening on %s:%s' % (host, port))
 
-    while True:
+        while True:
+            try:
+                conn, addr = server.accept()
+            except OSError:
+                continue
+
+            try:
+                print('Client connected:', addr)
+                _serve_client(conn)
+            except OSError:
+                pass
+            finally:
+                try:
+                    stop()
+                finally:
+                    conn.close()
+    finally:
         try:
-            conn, addr = server.accept()
-            print('Client connected:', addr)
-        except OSError:
-            continue
-
-        try:
-            buffer = b''
-            while True:
-                chunk = conn.recv(64)
-                if not chunk:
-                    break
-                buffer += chunk
-                if b'\n' in buffer or b'\r' in buffer:
-                    lines = buffer.replace(b'\r', b'\n').split(b'\n')
-                    buffer = lines.pop()
-                    for line in lines:
-                        message = line.strip()
-                        if not message:
-                            continue
-                        try:
-                            handle_command(message)
-                            conn.sendall(b'OK\n')
-                        except Exception as exc:
-                            conn.sendall(('ERR:%s\n' % exc).encode('utf-8'))
-        except OSError:
-            pass
+            stop()
         finally:
             try:
-                conn.close()
-            except Exception:
+                server.close()
+            except OSError:
                 pass
-            stop()
