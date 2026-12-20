@@ -1,79 +1,86 @@
 # ESP32 Robot Controller
 
-This project contains:
+Drive a two-wheel ESP32 robot over Wi-Fi from a Windows terminal. The ESP32
+runs a MicroPython TCP server on port `5000`. The Windows client sends
+forward, backward, turn, and stop commands over one connection.
 
-- `ESP32/`: MicroPython firmware for an ESP32 robot controller. It connects to
-  Wi-Fi and starts a small HTTP server for controlling the motors.
-- `robot_client.py`: A Windows console client that sends movement commands to
-  the ESP32 over HTTP.
+## What you need
 
-The robot server is configured to use the hostname:
+- An ESP32 robot with MicroPython installed and a USB data cable.
+- A Windows PC with Python 3.10 or newer and Thonny. In Thonny, select
+  **Tools → Options → Interpreter → MicroPython (ESP32)** and choose the board's
+  COM port.
+- A Wi-Fi network that lets the PC reach the ESP32.
 
-```text
-http://robot-ctrl/
+## Install the project
+
+Clone the repository in PowerShell, or download and extract it from GitHub:
+
+```powershell
+git clone https://github.com/poivronjaune/ESP32-Robot-Ctrl.git
+cd ESP32-Robot-Ctrl
 ```
 
-The ESP32 also prints its IP address when it connects to Wi-Fi. Use that
-address instead if the `robot-ctrl` hostname cannot be resolved.
+The Windows client runs directly from `robot_client_socket.py`. It uses
+Python's standard library, so you don't need to install any Python packages.
 
-## Configure and run the ESP32
+To install the server on the ESP32:
 
-1. Open `ESP32/robot_server/config.py`.
-2. Set `SSID` and `PASSWORD` to the robot's Wi-Fi network credentials.
-3. Copy the contents of `ESP32/` to the ESP32 running MicroPython. Ensure
-   `main.py` is on the board so it starts automatically.
-4. Reset the ESP32 and wait for the console output showing that it is
-   connected and the server has started.
+1. In `ESP32/robot_socket/config.py`, set `SSID` and `PASSWORD` to your
+   Wi-Fi credentials.
+2. In Thonny, open **View → Files** and upload `ESP32/go2.py` and the entire
+   `ESP32/robot_socket/` folder to the root of the ESP32 filesystem. The board
+   should have `/go2.py` and `/robot_socket/server.py`.
 
-The server exposes these endpoints:
+## Start the server on the ESP32
 
-| Action | Endpoint |
+In Thonny's Shell, press **Ctrl+C** if another program is running. At the
+MicroPython `>>>` prompt, run:
+
+```python
+import go2
+```
+
+Wait for the board to print its IP address and report that the socket server
+is listening on port `5000`. Leave it running while using the client.
+
+## Run the Windows client
+
+Connect your PC to the same network as the ESP32. The client tries `HOSTNAME`
+(`robot-ctrl` by default) first, then `FALLBACK_IP`. Set `FALLBACK_IP` in
+`robot_client_socket.py` to the IP address printed in Thonny.
+
+From the project root in PowerShell, run:
+
+```powershell
+py robot_client_socket.py
+```
+
+| Key | Action |
 | --- | --- |
-| Stop | `/api/stop` |
-| Forward | `/api/forward` |
-| Backward | `/api/backward` |
-| Left | `/api/left` |
-| Right | `/api/right` |
+| `W` | Move forward |
+| `S` | Move backward |
+| `A` | Turn left |
+| `D` | Turn right |
+| `Space` | Stop |
+| `Q` or `Esc` | Quit |
 
-## Create the Python virtual environment
+The wheels keep moving after you release a movement key. **Space** stops them
+while keeping the connection open. Quitting closes the connection, and the
+server stops the wheels when it detects the disconnect.
 
-From the project root on Windows PowerShell:
+## TCP commands
 
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -e .
-```
+Send one command per line, ending each with `\n`. The server replies with
+`OK` or `ERR:<message>`, also followed by `\n`.
 
-If PowerShell prevents activation, either allow scripts for the current user
-with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or activate from
-Command Prompt instead:
+| Command | Action |
+| --- | --- |
+| `F` | Move forward |
+| `B` | Move backward |
+| `L` | Turn left |
+| `R` | Turn right |
+| `S` | Stop |
 
-```bat
-.venv\Scripts\activate.bat
-```
-
-Only the `requests` package is required by the console client. The ESP32
-firmware uses MicroPython's built-in modules and does not use this virtual
-environment.
-
-## Run the robot client
-
-With the virtual environment activated and the ESP32 server running:
-
-```powershell
-python robot_client.py
-```
-
-Use the following keys:
-
-- `W` — move forward
-- `S` — move backward
-- `A` — turn left
-- `D` — turn right
-- `Space` — stop
-- `Q` or `Esc` — quit
-
-The client prints each key pressed and the HTTP response returned by the
-robot server. Keep the stop key readily available when testing the motors.
+Movement commands default to `500` on both wheels. Append one speed for both
+wheels (`F300`), or specify left and right speeds (`F300,200`).
